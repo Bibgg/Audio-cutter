@@ -1,6 +1,5 @@
 #!/usr/bin/env sh
-# Small Gradle bootstrap for this project. Downloads a pinned, checksum-verified Gradle
-# distribution when no system Gradle is available; then runs the requested task(s).
+# Downloads a pinned, checksum-verified Gradle distribution, then executes Gradle.
 set -eu
 
 GRADLE_VERSION="8.9"
@@ -8,10 +7,6 @@ GRADLE_SHA256="61ad310d3c7d3e5da131b76bbf22b5a4c0786e9d892dae8c1658d4b484de3caa"
 GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME/.gradle}"
 GRADLE_HOME="${GRADLE_USER_HOME}/audio-cutter/gradle-${GRADLE_VERSION}"
 GRADLE_BIN="${GRADLE_HOME}/bin/gradle"
-
-if command -v gradle >/dev/null 2>&1; then
-  exec gradle "$@"
-fi
 
 if [ ! -x "${GRADLE_BIN}" ]; then
   mkdir -p "${GRADLE_HOME}"
@@ -49,7 +44,6 @@ if [ ! -x "${GRADLE_BIN}" ]; then
 
   unzip -q -o "${ZIP_FILE}" -d "${GRADLE_HOME}"
   rm -f "${ZIP_FILE}"
-  # Gradle archive extracts into gradle-8.9/, move its contents into our cache path.
   if [ -d "${GRADLE_HOME}/gradle-${GRADLE_VERSION}" ]; then
     mv "${GRADLE_HOME}/gradle-${GRADLE_VERSION}" "${GRADLE_HOME}.unpacked"
     rmdir "${GRADLE_HOME}" 2>/dev/null || true
