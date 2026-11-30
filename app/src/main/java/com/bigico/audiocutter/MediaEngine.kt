@@ -2,6 +2,7 @@ package com.bigico.audiocutter
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
@@ -37,17 +38,21 @@ object MediaEngine {
             var sourceTrack = -1
             var sourceFormat: MediaFormat? = null
             for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                val trackFormat = extractor.getTrackFormat(i)
+                val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("audio/")) {
                     sourceTrack = i
-                    sourceFormat = format
+                    sourceFormat = trackFormat
                     break
                 }
             }
             require(sourceTrack >= 0 && sourceFormat != null) { "No audio track found in this file" }
-            val format = sourceFormat!!
-            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else Long.MAX_VALUE
+            val format = sourceFormat
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION)
+            } else {
+                Long.MAX_VALUE
+            }
             val startUs = startMs * 1000L
             val requestedEndUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000L
             val endUs = minOf(requestedEndUs, durationUs)
@@ -59,11 +64,13 @@ object MediaEngine {
             val outputTrack = muxer.addTrack(format)
             muxer.start()
 
-            val maxSize = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE))
+            val maxSize = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                 format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(64 * 1024)
-            else 1024 * 1024
+            } else {
+                1024 * 1024
+            }
             val buffer = ByteBuffer.allocateDirect(maxSize)
-            val info = MediaMuxer.BufferInfo()
+            val info = MediaCodec.BufferInfo()
             var written = 0
             while (true) {
                 buffer.clear()
@@ -115,10 +122,15 @@ object MediaEngine {
                 throw e
             }
         } else {
-            val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "AudioCutter")
+            val folder = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                "AudioCutter"
+            )
             if (!folder.exists() && !folder.mkdirs()) error("Cannot create Music/AudioCutter folder")
             val destination = File(folder, "${safeName}_${System.currentTimeMillis()}.m4a")
-            FileInputStream(file).use { input -> FileOutputStream(destination).use { output -> input.copyTo(output) } }
+            FileInputStream(file).use { input ->
+                FileOutputStream(destination).use { output -> input.copyTo(output) }
+            }
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DATA, destination.absolutePath)
                 put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
