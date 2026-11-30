@@ -1,11 +1,8 @@
 package com.bigico.audiocutter
 
-import android.app.Activity
-import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -13,11 +10,11 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.Executors
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var audioUri: Uri? = null
     private var player: MediaPlayer? = null
@@ -31,7 +28,6 @@ class MainActivity : AppCompatActivity() {
         uri?.let {
             audioUri = it
             selectedLabel.text = "Selected audio: " + (it.lastPathSegment ?: "audio file")
-            previewButtonState(true)
         }
     }
     private val pickVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -78,7 +74,7 @@ class MainActivity : AppCompatActivity() {
         status = TextView(this).apply { text = "Ready"; setPadding(0, 16, 0, 0) }
         root.addView(status)
         root.addView(TextView(this).apply {
-            text = "MVP note: native remuxing supports compatible audio tracks. MP3 encoding, multi-clip merge, effects, and saved-file library are not included yet."
+            text = "MVP: compatible audio streams are remuxed without re-encoding. MP3 encoding, multi-clip merge, volume/fade effects, and a saved-file library are not implemented yet."
             textSize = 12f
             setPadding(0, 18, 0, 0)
         })
@@ -89,8 +85,6 @@ class MainActivity : AppCompatActivity() {
         this.text = text
         setOnClickListener { action() }
     }
-
-    private fun previewButtonState(enabled: Boolean) { /* preview button remains available */ }
 
     private fun preview() {
         val uri = audioUri ?: return toast("Choose an audio file first")
