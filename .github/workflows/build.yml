@@ -25,13 +25,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses
+
       - name: Install Android SDK platform and build tools
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
       - name: Make Gradle bootstrap executable
         run: chmod +x gradlew
 
-      - name: Verify Gradle bootstrap
+      - name: Verify pinned Gradle bootstrap
         run: ./gradlew --version
 
       - name: Build debug APK and release AAB
