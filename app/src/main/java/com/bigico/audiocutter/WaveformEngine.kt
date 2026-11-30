@@ -32,8 +32,8 @@ object WaveformEngine {
                     break
                 }
             }
-            require(track >= 0 && inputFormat != null) { "No audio track found" }
-            val format = inputFormat
+            require(track >= 0) { "No audio track found" }
+            val format = requireNotNull(inputFormat) { "No audio track found" }
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION))
                 format.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L) else 1L
