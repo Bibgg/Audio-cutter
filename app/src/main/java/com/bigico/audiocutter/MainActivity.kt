@@ -1,7 +1,10 @@
 package com.bigico.audiocutter
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.Button
@@ -100,6 +103,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun export(uri: Uri, startMs: Long, endMs: Long, baseName: String) {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 73)
+            toast("Allow storage access, then tap export again")
+            return
+        }
         progress.visibility = ProgressBar.VISIBLE
         status.text = "Processing media…"
         worker.execute {
