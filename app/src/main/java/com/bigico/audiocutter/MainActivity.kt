@@ -2,6 +2,8 @@ package com.bigico.audiocutter
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -12,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,10 +66,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -173,14 +181,45 @@ private fun AudioCutterHome(
     var status by remember { mutableStateOf("Ready when you are") }
     var busy by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var waveform by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var durationSeconds by remember { mutableStateOf(0f) }
+    val context = LocalContext.current
 
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             audioUri = uri
             audioName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Selected audio"
-            status = "Audio loaded. Set your trim range."
+            status = "Analyzing audio waveform…"
+            waveform = emptyList()
+            durationSeconds = 0f
+            startSeconds = "0"
+            endSeconds = ""
             playing = false
+        }
+    }
+
+    LaunchedEffect(audioUri) {
+        val selected = audioUri
+        if (selected != null) {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val retriever = MediaMetadataRetriever()
+                    val duration = try {
+                        retriever.setDataSource(context, selected)
+                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloatOrNull()?.div(1000f) ?: 0f
+                    } finally { retriever.release() }
+                    val peaks = WaveformEngine.read(context, selected, 120)
+                    duration to peaks
+                }
+                durationSeconds = result.first.coerceAtLeast(0f)
+                waveform = result.second
+                if (durationSeconds > 0f) endSeconds = "%.2f".format(java.util.Locale.US, durationSeconds)
+                status = "Waveform ready • ${waveform.size} audio segments"
+            } catch (e: Exception) {
+                waveform = emptyList()
+                status = "Waveform analysis failed: ${e.message ?: "unsupported audio"}"
+            }
         }
     }
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -266,7 +305,31 @@ private fun AudioCutterHome(
                                     Text(if (audioUri == null) "Choose a track to begin" else "Ready for editing", color = Muted, fontSize = 12.sp)
                                 }
                             }
-                            WaveformPreview()
+                            WaveformPreview(
+                                peaks = waveform,
+                                startFraction = (startSeconds.toFloatOrNull() ?: 0f).let { if (durationSeconds > 0f) it / durationSeconds else 0f },
+                                endFraction = (endSeconds.toFloatOrNull() ?: durationSeconds).let { if (durationSeconds > 0f) it / durationSeconds else 1f }
+                            )
+                            if (durationSeconds > 0f) {
+                                Text("START • ${"%.2f".format(java.util.Locale.US, startSeconds.toFloatOrNull() ?: 0f)}s", color = Mint, fontSize = 11.sp)
+                                Slider(
+                                    value = (startSeconds.toFloatOrNull() ?: 0f).coerceIn(0f, durationSeconds),
+                                    onValueChange = { value ->
+                                        val end = endSeconds.toFloatOrNull() ?: durationSeconds
+                                        startSeconds = "%.2f".format(java.util.Locale.US, value.coerceAtMost((end - 0.05f).coerceAtLeast(0f)))
+                                    },
+                                    valueRange = 0f..durationSeconds
+                                )
+                                Text("END • ${"%.2f".format(java.util.Locale.US, endSeconds.toFloatOrNull() ?: durationSeconds)}s", color = Mint, fontSize = 11.sp)
+                                Slider(
+                                    value = (endSeconds.toFloatOrNull() ?: durationSeconds).coerceIn(0f, durationSeconds),
+                                    onValueChange = { value ->
+                                        val start = startSeconds.toFloatOrNull() ?: 0f
+                                        endSeconds = "%.2f".format(java.util.Locale.US, value.coerceAtLeast((start + 0.05f).coerceAtMost(durationSeconds)))
+                                    },
+                                    valueRange = 0f..durationSeconds
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 OutlinedTextField(
                                     value = startSeconds, onValueChange = { startSeconds = it.filter { c -> c.isDigit() || c == '.' }.take(8) },
@@ -370,23 +433,36 @@ private fun SectionHeading(title: String, number: String) {
 }
 
 @Composable
-private fun WaveformPreview() {
-    val heights = listOf(18, 28, 14, 34, 23, 42, 26, 16, 37, 48, 25, 34, 19, 43, 29, 16, 38, 25, 46, 20, 32, 15, 40, 27, 18, 35, 23, 44, 16, 30, 21, 39, 25, 17, 34, 45, 22, 31, 18, 40)
-    Row(
-        modifier = Modifier.fillMaxWidth().height(74.dp).clip(RoundedCornerShape(15.dp)).background(Color(0xFF141927)).padding(horizontal = 10.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun WaveformPreview(peaks: List<Float>, startFraction: Float, endFraction: Float) {
+    Canvas(
+        modifier = Modifier.fillMaxWidth().height(82.dp).clip(RoundedCornerShape(15.dp))
+            .background(Color(0xFF141927)).padding(horizontal = 9.dp, vertical = 10.dp)
     ) {
-        heights.forEachIndexed { index, height ->
-            Box(
-                modifier = Modifier.weight(1f).height(height.dp).clip(RoundedCornerShape(4.dp))
-                    .background(if (index < 15) Accent else Color(0xFF46506A))
-            )
+        if (peaks.isEmpty()) {
+            val mid = size.height / 2f
+            drawRoundRect(Color(0xFF46506A), Offset(0f, mid - 2f), Size(size.width, 4f), CornerRadius(4f))
+        } else {
+            val gap = 2.2f
+            val barWidth = ((size.width - gap * (peaks.size - 1)) / peaks.size).coerceAtLeast(1f)
+            val start = startFraction.coerceIn(0f, 1f)
+            val end = endFraction.coerceIn(start, 1f)
+            peaks.forEachIndexed { index, peak ->
+                val x = index * (barWidth + gap)
+                val h = (peak.coerceIn(0.04f, 1f) * size.height * 0.92f).coerceAtLeast(3f)
+                val fraction = (index + 0.5f) / peaks.size
+                val selected = fraction >= start && fraction <= end
+                drawRoundRect(
+                    color = if (selected) Accent else Color(0xFF46506A),
+                    topLeft = Offset(x, (size.height - h) / 2f),
+                    size = Size(barWidth, h),
+                    cornerRadius = CornerRadius(3f)
+                )
+            }
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("00:00", color = Muted, fontSize = 10.sp)
-        Text("WAVEFORM PREVIEW", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
+        Text(if (peaks.isEmpty()) "ANALYZING WAVEFORM" else "REAL AUDIO WAVEFORM", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
         Text("END", color = Muted, fontSize = 10.sp)
     }
 }
