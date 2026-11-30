@@ -15,7 +15,7 @@ A Kotlin Android media utility using Android's local media APIs. No account, bac
 
 The first engine uses `MediaExtractor` + `MediaMuxer` to remux encoded samples without decoding/re-encoding. This is fast and avoids quality loss, but is not a universal transcoder: the input audio codec must be supported by the device and muxer, and M4A output is best supported for AAC audio.
 
-**Not implemented yet:** MP3 encoding, conversion from arbitrary audio codecs to AAC, joining multiple clips, volume boost, fade-in/fade-out, and a saved-file browser with share/delete. These were part of the requested roadmap, but are not falsely marked complete in this MVP. A codec pipeline with a maintained distribution and clear license review is needed for those.
+**Not implemented yet:** MP3 encoding, conversion from arbitrary audio codecs to AAC, joining multiple clips, volume boost, fade-in/fade-out, and a saved-file browser with share/delete. These remain roadmap items.
 
 ## Permissions and file access
 
@@ -25,15 +25,14 @@ The first engine uses `MediaExtractor` + `MediaMuxer` to remux encoded samples w
 
 ## Build locally
 
-Open the repository in Android Studio, allow Gradle sync, and run the `app` configuration.
-
-For a local command-line build, install Gradle 8.9 and JDK 17, then run:
+Install JDK 17. On Linux/macOS, make the bootstrap script executable once if the checkout does not preserve executable mode:
 
 ```sh
-gradle assembleDebug bundleRelease
+chmod +x gradlew
+./gradlew assembleDebug bundleRelease
 ```
 
-The checked-in `gradlew` is a lightweight CI shim that delegates to the Gradle executable installed by `gradle/actions/setup-gradle`; it is not the standard binary Gradle Wrapper distribution. In CI the workflow makes it executable and runs the requested `./gradlew assembleDebug bundleRelease` command.
+The project bootstrap script downloads Gradle 8.9 from the official Gradle distribution host if Gradle is not already installed. It verifies the downloaded ZIP against Gradle's published SHA-256 before executing it. Gradle 8.9 is compatible with the Android Gradle Plugin 8.7.3 configured in this project.
 
 Outputs:
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
@@ -41,7 +40,9 @@ Outputs:
 
 ## GitHub Actions and artifacts
 
-A push to `main`, pull request, or manual workflow run builds the APK and AAB. Open the repository's **Actions** tab, select **Android Build**, open a successful run, and download the `audio-cutter-builds` artifact ZIP. It contains both outputs. Artifacts are retained for 14 days.
+A push to `main`, pull request, or manual workflow run builds the APK and AAB. The workflow installs JDK 17 and Android SDK platform 35/build-tools 35.0.0, makes the bootstrap script executable, verifies Gradle, and runs `./gradlew assembleDebug bundleRelease`.
+
+Open the repository's **Actions** tab, select **Android Build**, open a successful run, and download the `audio-cutter-builds` artifact ZIP. It contains both outputs. Artifacts are retained for 14 days.
 
 ## Release signing later
 
@@ -49,8 +50,9 @@ The current release AAB is unsigned. For Play Store upload, create an upload key
 
 ## Project structure
 
-- `app/src/main/java/com/bigico/audiocutter/MainActivity.kt` — simple UI, pickers, preview and export actions.
+- `app/src/main/java/com/bigico/audiocutter/MainActivity.kt` — UI, pickers, preview and export actions.
 - `app/src/main/java/com/bigico/audiocutter/MediaEngine.kt` — native trim/extract engine and MediaStore saving.
 - `app/src/main/AndroidManifest.xml` — launcher activity and legacy storage permission.
+- `gradle/wrapper/gradle-wrapper.properties` — pinned Gradle version and checksum.
 - `.github/workflows/build.yml` — build and artifact upload.
 - `LICENSE` — MIT license.
