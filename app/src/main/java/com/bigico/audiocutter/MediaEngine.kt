@@ -23,12 +23,10 @@ object MediaEngine {
     fun trimOrExtract(
         context: Context,
         source: Uri,
-        startMs: Long,
-        endMs: Long,
+        ranges: List<LongRange>,
         baseName: String
     ): Uri {
-        require(startMs >= 0) { "Start time must be zero or greater" }
-        require(endMs > startMs) { "End time must be after start time" }
+        require(ranges.isNotEmpty()) { "Nothing selected to export" }
 
         val extractor = MediaExtractor()
         val temp = File.createTempFile("audio-cutter-", ".m4a", context.cacheDir)
@@ -53,13 +51,7 @@ object MediaEngine {
             } else {
                 Long.MAX_VALUE
             }
-            val startUs = startMs * 1000L
-            val requestedEndUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000L
-            val endUs = minOf(requestedEndUs, durationUs)
-            require(startUs < endUs) { "Start time is beyond the audio duration" }
-
             extractor.selectTrack(sourceTrack)
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             muxer = MediaMuxer(temp.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outputTrack = muxer.addTrack(format)
             muxer.start()
@@ -72,18 +64,36 @@ object MediaEngine {
             val buffer = ByteBuffer.allocateDirect(maxSize)
             val info = MediaCodec.BufferInfo()
             var written = 0
-            while (true) {
-                buffer.clear()
-                val size = extractor.readSampleData(buffer, 0)
-                if (size < 0) break
-                val sampleTime = extractor.sampleTime
-                if (sampleTime >= endUs) break
-                if (sampleTime >= startUs) {
-                    info.set(0, size, sampleTime - startUs, extractor.sampleFlags)
-                    muxer.writeSampleData(outputTrack, buffer, info)
-                    written++
+            // Kept parts are written back to back, so removing a middle part leaves no gap.
+            var offsetUs = 0L
+            var lastOutUs = -1L
+            var frameUs = 23_000L
+            for (range in ranges) {
+                val startUs = range.first * 1000L
+                val requestedEndUs = if (range.last >= Long.MAX_VALUE / 1000L - 1) Long.MAX_VALUE
+                else (range.last + 1) * 1000L
+                val endUs = minOf(requestedEndUs, durationUs)
+                if (startUs >= endUs) continue
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                var firstUs = -1L
+                while (true) {
+                    buffer.clear()
+                    val size = extractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    val sampleTime = extractor.sampleTime
+                    if (sampleTime >= endUs) break
+                    if (sampleTime >= startUs) {
+                        if (firstUs < 0) firstUs = sampleTime
+                        val outUs = maxOf(offsetUs + sampleTime - firstUs, lastOutUs + 1)
+                        if (lastOutUs >= 0 && outUs - lastOutUs in 1_000L..200_000L) frameUs = outUs - lastOutUs
+                        info.set(0, size, outUs, extractor.sampleFlags)
+                        muxer.writeSampleData(outputTrack, buffer, info)
+                        lastOutUs = outUs
+                        written++
+                    }
+                    extractor.advance()
                 }
-                extractor.advance()
+                if (lastOutUs >= 0) offsetUs = lastOutUs + frameUs
             }
             require(written > 0) { "No audio samples found in selected range" }
             muxer.stop()

@@ -6,7 +6,8 @@ A Kotlin Android media utility using Android's local media APIs. No account, bac
 
 - Audio file picker via Android's Storage Access Framework.
 - Audio preview with Android `MediaPlayer`.
-- Start/end trimming of compatible encoded audio tracks.
+- Waveform trim editor: draggable start/end handles, 0.1 s step buttons, playhead, time ruler and zoom.
+- **Trim** keeps the selection; **Trim Middle** removes it and joins the remaining parts.
 - Extract the existing audio stream from a selected video file.
 - Save M4A output in `Music/AudioCutter` (MediaStore on Android 10+, legacy Music directory on Android 6–9).
 - Debug APK and release AAB build workflow with artifact upload.
