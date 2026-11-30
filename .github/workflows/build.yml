@@ -14,6 +14,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -24,11 +28,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          # The action accepts licenses itself; don't print long license text.
-          log-accepted-android-sdk-licenses: false
+      # Use the SDK already installed on GitHub's Ubuntu runner.
+      # Do not run android-actions/setup-android: it attempts to install
+      # the retired "tools" SDK package and fails before Gradle starts.
+      - name: Locate Android SDK manager
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          if [[ -z "$SDKMANAGER" || ! -x "$SDKMANAGER" ]]; then
+            echo "sdkmanager not found under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          "$SDKMANAGER" --version
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -44,7 +59,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" > sdkmanager-install.log 2>&1; then
+          if ! "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools" > sdkmanager-install.log 2>&1; then
             echo "Android SDK package installation failed. Last 80 log lines:"
             tail -n 80 sdkmanager-install.log
             exit 1
