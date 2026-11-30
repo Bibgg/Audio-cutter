@@ -9,6 +9,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.IconButton
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -30,11 +36,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +76,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 
 private val Ink = Color(0xFF10131D)
 private val Panel = Color(0xFF1B2030)
@@ -101,20 +107,23 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 73)
-            onStatus("Allow storage access, then tap Export again", false)
+            onStatus("Allow storage access, then tap Save again", false)
             return
         }
-        onStatus("Processing audio…", true)
+        onStatus("Saving…", true)
         worker.execute {
             try {
-                val saved = MediaEngine.trimOrExtract(this, uri, ranges, "audio-cutter")
-                runOnUiThread {
-                    onStatus("Saved to Music/AudioCutter • ${saved.lastPathSegment ?: "M4A file"}", false)
-                }
+                MediaEngine.trimOrExtract(this, uri, ranges, "audio-cutter")
+                runOnUiThread { finishExport("Saved in Music/AudioCutter folder", onStatus) }
             } catch (e: Exception) {
-                runOnUiThread { onStatus(e.message ?: "Export failed", false) }
+                runOnUiThread { finishExport("Save failed: ${e.message ?: "unknown error"}", onStatus) }
             }
         }
+    }
+
+    private fun finishExport(message: String, onStatus: (String, Boolean) -> Unit) {
+        onStatus(message, false)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     override fun onStop() {
@@ -211,6 +220,7 @@ private fun AudioCutterHome(
     var busy by remember { mutableStateOf(false) }
     var playing by remember { mutableStateOf(false) }
     var waveform by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var waveformPercent by remember { mutableStateOf<Int?>(null) }
     val context = LocalContext.current
 
     val pickAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -218,8 +228,9 @@ private fun AudioCutterHome(
             try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             audioUri = uri
             audioName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Selected audio"
-            status = "Analyzing audio waveform…"
+            status = ""
             waveform = emptyList()
+            waveformPercent = null
             editor = null
             playing = false
             player.release()
@@ -227,34 +238,47 @@ private fun AudioCutterHome(
         }
     }
 
+    // The editor opens as soon as the length is known; the waveform fills in afterwards.
     LaunchedEffect(loadId) {
-        val selected = audioUri
-        if (selected != null) {
-            player.load(selected) { status = it }
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    val retriever = MediaMetadataRetriever()
-                    val duration = try {
-                        retriever.setDataSource(context, selected)
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloatOrNull()?.div(1000f) ?: 0f
-                    } finally { retriever.release() }
-                    // About 50 peaks per second keeps detail when zoomed in.
-                    val buckets = (duration * 50).toInt().coerceIn(500, 60_000)
-                    val peaks = WaveformEngine.read(context, selected, buckets)
-                    duration to peaks
-                }
-                val durationMs = (result.first * 1000).toLong()
-                require(durationMs > 0) { "Could not read the audio length" }
-                waveform = result.second
-                editor = TrimState(durationMs)
-                status = "Waveform ready"
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                waveform = emptyList()
-                status = "Waveform analysis failed: ${e.message ?: "unsupported audio"}"
+        val selected = audioUri ?: return@LaunchedEffect
+        player.load(selected) { status = it }
+        val durationMs = try {
+            withContext(Dispatchers.IO) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, selected)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } finally { retriever.release() }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            0L
         }
+        if (durationMs <= 0L) {
+            status = "Could not open this audio file"
+            return@LaunchedEffect
+        }
+        editor = TrimState(durationMs)
+        status = ""
+        waveformPercent = 0
+        try {
+            // About 50 peaks per second keeps detail when zoomed in.
+            val buckets = (durationMs / 20).coerceIn(500L, 60_000L).toInt()
+            val peaks = withContext(Dispatchers.IO) {
+                WaveformEngine.read(context, selected, buckets, { !isActive }) { partial, percent ->
+                    ensureActive()
+                    waveform = partial
+                    waveformPercent = percent
+                }
+            }
+            waveform = peaks
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            status = "Waveform could not be drawn, but you can still cut: ${e.message ?: "unsupported audio"}"
+        }
+        waveformPercent = null
     }
     val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -294,6 +318,89 @@ private fun AudioCutterHome(
         }
     }
 
+    if (audioUri != null) {
+        val close: () -> Unit = {
+            player.release()
+            playing = false
+            editor = null
+            waveform = emptyList()
+            waveformPercent = null
+            audioUri = null
+            status = "Ready when you are"
+            loadId++
+        }
+        BackHandler(onBack = close)
+        Scaffold(
+            containerColor = Ink,
+            topBar = {
+                TopAppBar(
+                    title = { Text(audioName, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = { IconButton(onClick = close) { Icon(Icons.Default.Close, "Close editor") } },
+                    colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Ink)
+                )
+            }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                val state = editor
+                if (state == null) {
+                    if (status.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally))
+                } else {
+                    TrimEditor(
+                        state = state,
+                        peaks = waveform,
+                        playing = playing,
+                        onPlayPause = {
+                            if (playing) {
+                                player.pause()
+                                playing = false
+                            } else {
+                                var from = state.playheadMs
+                                if (state.removeMiddle) {
+                                    if (from >= state.durationMs - 50) from = 0L
+                                } else if (from < state.startMs || from >= state.endMs - 50) {
+                                    from = state.startMs
+                                }
+                                if (player.play(from)) playing = true
+                                else status = "Preview is not ready yet"
+                            }
+                        },
+                        onSeek = { player.seekTo(it) },
+                        onScrubStart = {
+                            player.pause()
+                            playing = false
+                        }
+                    )
+                    waveformPercent?.let { Text("Loading waveform… $it%", color = Muted, fontSize = 12.sp) }
+                    Button(
+                        onClick = {
+                            val uri = audioUri
+                            val ranges = state.keptRanges
+                            if (ranges.isEmpty()) status = "Nothing would be left after removing that part"
+                            else if (uri != null) onExport(uri, ranges) { message, loading ->
+                                status = message
+                                busy = loading
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14A3FF))
+                    ) {
+                        Icon(Icons.Default.ContentCut, null)
+                        Spacer(Modifier.width(7.dp))
+                        Text(if (busy) "Saving…" else "Save audio", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (status.isNotEmpty()) Text(status, fontSize = 13.sp)
+            }
+        }
+        return
+    }
+
     Scaffold(
         containerColor = Ink,
         topBar = {
@@ -306,7 +413,7 @@ private fun AudioCutterHome(
                 },
                 actions = {
                     Surface(shape = CircleShape, color = Panel, modifier = Modifier.padding(end = 16.dp)) {
-                        Text("1.1", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
+                        Text("1.2", color = Mint, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
                     }
                 },
                 colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Ink)
@@ -355,75 +462,7 @@ private fun AudioCutterHome(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeading("EDIT YOUR AUDIO", "01")
-                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(24.dp)) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(15.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Surface(color = Accent.copy(alpha = 0.18f), shape = RoundedCornerShape(14.dp)) {
-                                    Icon(Icons.Default.AudioFile, null, tint = Accent, modifier = Modifier.padding(12.dp).size(24.dp))
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(audioName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(if (audioUri == null) "Choose a track to begin" else "Ready for editing", color = Muted, fontSize = 12.sp)
-                                }
-                            }
-                            val state = editor
-                            if (state != null) {
-                                TrimEditor(
-                                    state = state,
-                                    peaks = waveform,
-                                    playing = playing,
-                                    onPlayPause = {
-                                        if (playing) {
-                                            player.pause()
-                                            playing = false
-                                        } else {
-                                            var from = state.playheadMs
-                                            if (state.removeMiddle) {
-                                                if (from >= state.durationMs - 50) from = 0L
-                                            } else if (from < state.startMs || from >= state.endMs - 50) {
-                                                from = state.startMs
-                                            }
-                                            if (player.play(from)) playing = true
-                                            else status = "Preview is not ready yet"
-                                        }
-                                    },
-                                    onSeek = { player.seekTo(it) },
-                                    onScrubStart = {
-                                        player.pause()
-                                        playing = false
-                                    }
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    val uri = audioUri
-                                    val ranges = editor?.keptRanges
-                                    if (uri == null) status = "Choose an audio file first"
-                                    else if (ranges == null) status = "Waveform is still loading"
-                                    else if (ranges.isEmpty()) status = "Nothing would be left after removing that part"
-                                    else onExport(uri, ranges) { message, loading ->
-                                        status = message
-                                        busy = loading
-                                    }
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                shape = RoundedCornerShape(15.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Accent)
-                            ) {
-                                Icon(Icons.Default.ContentCut, null)
-                                Spacer(Modifier.width(5.dp))
-                                Text("Export M4A")
-                            }
-                        }
-                    }
-                }
-            }
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SectionHeading("MORE TOOLS", "02")
+                    SectionHeading("MORE TOOLS", "01")
                     Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(22.dp)) {
                         Row(
                             Modifier.fillMaxWidth().clickable { pickVideo.launch(arrayOf("video/*")) }.padding(17.dp),
